@@ -65,6 +65,18 @@ class DreamTest(ReverieTestCase):
         self.assertIn("applied", statuses)
         self.assertNotIn("pending", statuses)
 
+    def test_next_dream_is_told_what_is_pending_or_rejected(self):
+        first = self.dream("--mode", "review")
+        ids = {op["path"]: op["id"] for op in first["ops"]}
+        self.cli("reject", first["id"], "--ops", str(ids["testing/mocks-a.md"]))
+        self.cli("accept", first["id"], "--ops", str(ids["testing/mocks-b.md"]))
+        self.env["REVERIE_CLAUDE_BIN"] = "true"
+        second = self.dream()
+        task = (self.data / "dreams" / second["id"] / "TASK.md").read_text()
+        self.assertIn("delete `project.notes/testing/mocks-a.md` — rejected by the user", task)
+        self.assertIn("put `project.notes/testing/vitest-mocks.md` — awaiting the user's review", task)
+        self.assertNotIn("mocks-b.md", task)
+
     def test_ops_on_files_changed_mid_dream_go_stale(self):
         record = self.dream("--mode", "review")
         self.cli("put", "project.notes", "testing/mocks-a.md", stdin=memory("mocks-a", "edited meanwhile"))
