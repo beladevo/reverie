@@ -150,6 +150,39 @@ Path("changes.json").write_text(json.dumps({"changes": [
         self.assertEqual(self.cli("show", "project.notes", "testing/mocks-a.md", check=False).returncode, 1)
         self.assertIn("vi.mock is hoisted", self.cli("show", "project.notes", "testing/mocks-a.md@1").stdout)
 
+    def merge_dreamer(self, body: str) -> None:
+        script = ROOT / "tests" / "fake_claude_merge.py"
+        script.write_text(f"""#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+target = Path("proposal/project.notes/testing/mocks-b.md")
+{body}
+Path("changes.json").write_text(json.dumps({{"changes": [
+    {{"store": "project.notes", "path": "testing/mocks-a.md", "action": "delete", "rationale": "merged"}},
+    {{"store": "project.notes", "path": PATH, "action": "update", "rationale": "merge"}}]}}))
+""")
+        script.chmod(0o755)
+        self.addCleanup(script.unlink)
+        self.env["REVERIE_CLAUDE_BIN"] = str(script)
+
+    def test_originals_stay_when_the_merged_file_was_never_written(self):
+        self.merge_dreamer('PATH = "testing/merged.md"')
+        ops = self.ops(self.dream("--mode", "auto"))
+        self.assertEqual(ops[("project.notes", "testing/mocks-a.md")]["status"], "rejected")
+        self.assertIn("vi.mock is hoisted", self.cli("show", "project.notes", "testing/mocks-a.md").stdout)
+
+    def test_originals_stay_when_the_merge_target_changed_mid_dream(self):
+        self.merge_dreamer(f"""PATH = "testing/mocks-b.md"
+old = target.read_text()
+target.write_text(old + "merged")
+env = {{k: v for k, v in os.environ.items() if k != "REVERIE_DISABLE"}}
+subprocess.run([sys.executable, {str(ROOT / "bin" / "reverie")!r}, "--cwd", {str(self.project)!r}, "put",
+                "project.notes", "testing/mocks-b.md"], input=old + "live edit", text=True, check=True, env=env)""")
+        ops = self.ops(self.dream("--mode", "auto"))
+        self.assertEqual(ops[("project.notes", "testing/mocks-b.md")]["status"], "stale")
+        self.assertEqual(ops[("project.notes", "testing/mocks-a.md")]["status"], "rejected")
+        self.assertIn("vi.mock is hoisted", self.cli("show", "project.notes", "testing/mocks-a.md").stdout)
+
     def test_policy_gate_ignores_fake_or_ambiguous_citations(self):
         from reverie.dream import _evidence
         known = {"abc12345-0000", "abc12345-1111", "def67890-2222"}
