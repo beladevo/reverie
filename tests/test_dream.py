@@ -35,7 +35,7 @@ class DreamTest(ReverieTestCase):
         record = self.dream("--mode", "auto")
         ops = self.ops(record)
         self.assertEqual(ops[("project.notes", "testing/vitest-mocks.md")]["status"], "applied")
-        self.assertEqual(ops[("project.notes", "testing/mocks-a.md")]["status"], "applied")
+        self.assertEqual(ops[("project.notes", "testing/mocks-a.md")]["status"], "rejected", "kept: another change was rejected")
         self.assertEqual(ops[("project.notes", "Bad Name.md")]["status"], "rejected")
         policy = ops[("project.policy", "no-console.md")]
         self.assertEqual(policy["status"], "rejected")
@@ -115,7 +115,7 @@ Path("changes.json").write_text(json.dumps({"changes": [
         self.assertEqual(self.cli("show", "project.notes", "testing/mocks-a.md", check=False).returncode, 1)
 
     def test_note_delete_is_rejected_with_its_rejected_promotion(self):
-        from reverie.dream import _hold_promoted_notes
+        from reverie.dream import _hold_deletes
         from reverie.runtime import open_store
         from reverie.store import Actor
         from types import SimpleNamespace
@@ -126,12 +126,29 @@ Path("changes.json").write_text(json.dumps({"changes": [
         atts = {"n": SimpleNamespace(store=notes, kind="notes"), "p": SimpleNamespace(store=policy, kind="policy")}
         ops = [{"store": "p", "op": "put", "path": "mocks-a.md", "hash": new, "status": "rejected", "problems": []},
                {"store": "n", "op": "delete", "path": "a.md", "base": base, "hash": None, "status": "accepted", "problems": []}]
-        _hold_promoted_notes(ops, atts)
+        _hold_deletes(ops, atts)
         self.assertEqual(ops[1]["status"], "rejected")
         ops[0]["status"], ops[1]["status"] = "pending", "accepted"
         ops[0]["path"] = "other.md"
-        _hold_promoted_notes(ops, atts)
+        _hold_deletes(ops, atts)
         self.assertEqual(ops[1]["status"], "pending")
+
+    def test_delete_declared_in_changes_json_removes_the_file(self):
+        script = ROOT / "tests" / "fake_claude_declared_delete.py"
+        script.write_text("""#!/usr/bin/env python3
+import json
+from pathlib import Path
+Path("changes.json").write_text(json.dumps({"changes": [
+    {"store": "project.notes", "path": "testing/mocks-a.md", "action": "delete", "rationale": "duplicate of mocks-b"}]}))
+""")
+        script.chmod(0o755)
+        self.addCleanup(script.unlink)
+        self.env["REVERIE_CLAUDE_BIN"] = str(script)
+        record = self.dream("--mode", "auto")
+        self.assertEqual([(op["op"], op["path"], op["status"]) for op in record["ops"]],
+                         [("delete", "testing/mocks-a.md", "applied")])
+        self.assertEqual(self.cli("show", "project.notes", "testing/mocks-a.md", check=False).returncode, 1)
+        self.assertIn("vi.mock is hoisted", self.cli("show", "project.notes", "testing/mocks-a.md@1").stdout)
 
     def test_policy_gate_ignores_fake_or_ambiguous_citations(self):
         from reverie.dream import _evidence

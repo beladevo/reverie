@@ -142,6 +142,7 @@ Apply       note changes applied automatically; policy changes queued for your r
 - Every change needs a written rationale. A change without one is rejected.
 - A new or changed policy rule must cite at least **3 distinct real sessions** as evidence (configurable).
 - Policy changes always wait for human review unless you explicitly allow automatic promotion.
+- If any new or edited file in a dream is rejected, that dream deletes nothing, so a failed merge cannot lose the originals.
 - When a note is promoted, deleting the note is a separate pending change. If you reject the promotion,
   reject that change too, or accept changes one by one with `--ops`.
 - The dreaming run can only read and write inside its own working folder. It cannot use the shell, the
