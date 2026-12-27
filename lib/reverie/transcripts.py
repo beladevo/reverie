@@ -6,7 +6,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-NOISE = re.compile(r"<(system-reminder|local-command-stdout|local-command-caveat)>.*?</\1>", re.S)
+NOISE = re.compile(r"<(system-reminder|local-command-stdout|local-command-caveat|task-notification)>.*?</\1>", re.S)
+OMITTED = "[…]"
 TOOL_INPUT_KEYS = ("file_path", "command", "pattern", "path", "url", "query", "description")
 
 
@@ -35,6 +36,9 @@ def _render_entry(entry: dict) -> list[str]:
         return []
     kind = entry.get("type")
     content = (entry.get("message") or {}).get("content")
+    queued = entry.get("attachment") or {}
+    if queued.get("type") == "queued_command" and queued.get("commandMode") == "prompt" and not queued.get("isMeta"):
+        kind, content = "user", queued.get("prompt")
     lines: list[str] = []
     if kind == "user":
         if isinstance(content, list):
@@ -74,6 +78,33 @@ def is_substantive(digest: str) -> bool:
     return any(not ask.startswith("/") for ask in asks) or (bool(asks) and acted)
 
 
+def _is_typed(line: str) -> bool:
+    return line.startswith("USER: ") and not line.startswith("USER: <")
+
+
+def _fit(lines: list[str], max_chars: int) -> str:
+    """Keep what the user typed, then what they were replying to and what failed, then the newest of the rest."""
+    def rank(i: int) -> int:
+        if _is_typed(lines[i]):
+            return 0
+        answered = lines[i].startswith("ASSISTANT: ") and i + 1 < len(lines) and _is_typed(lines[i + 1])
+        return 1 if answered or lines[i].startswith("[tool error] ") else 2
+
+    kept, used = [], 0
+    for i in sorted(range(len(lines)), key=lambda i: (rank(i), -i)):
+        cost = len(lines[i]) + len(OMITTED) + 2
+        if used + cost <= max_chars:
+            kept.append(i)
+            used += cost
+    out, previous = [], -1
+    for i in sorted(kept):
+        if i != previous + 1:
+            out.append(OMITTED)
+        out.append(lines[i])
+        previous = i
+    return "\n".join(out)
+
+
 def condense(transcript: Path, max_chars: int, since: Optional[float] = None) -> str:
     """Reduce a session transcript to what a reviewer needs: what was asked, said, tried, and what failed."""
     lines: list[str] = []
@@ -93,5 +124,4 @@ def condense(transcript: Path, max_chars: int, since: Optional[float] = None) ->
     text = "\n".join(lines)
     if len(text) <= max_chars:
         return text
-    head = max_chars // 3
-    return text[:head] + "\n\n[… middle of session omitted …]\n\n" + text[-(max_chars - head):]
+    return _fit(lines, max_chars)
