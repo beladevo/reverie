@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Optional
 
 NOISE = re.compile(r"<(system-reminder|local-command-stdout|local-command-caveat|task-notification)>.*?</\1>", re.S)
+TYPED = re.compile(r"USER: (?!<(?!command-|pasted_content))")
 OMITTED = "[…]"
 TOOL_INPUT_KEYS = ("file_path", "command", "pattern", "path", "url", "query", "description")
 
@@ -32,7 +33,7 @@ def _tool_summary(block: dict) -> str:
 
 def _render_entry(entry: dict) -> list[str]:
     """Each transcript line is one event. Unknown event types are skipped, so format drift degrades gracefully."""
-    if entry.get("isMeta") or entry.get("isSidechain"):
+    if entry.get("isMeta") or entry.get("isSidechain") or entry.get("isCompactSummary"):
         return []
     kind = entry.get("type")
     content = (entry.get("message") or {}).get("content")
@@ -79,7 +80,7 @@ def is_substantive(digest: str) -> bool:
 
 
 def _is_typed(line: str) -> bool:
-    return line.startswith("USER: ") and not line.startswith("USER: <")
+    return TYPED.match(line) is not None
 
 
 def _fit(lines: list[str], max_chars: int) -> str:

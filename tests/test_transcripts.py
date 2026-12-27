@@ -37,6 +37,16 @@ class CondenseTest(unittest.TestCase):
             "type": "queued_command", "commandMode": "prompt", "prompt": "stop, not on main"}}])
         self.assertIn("USER: stop, not on main", digest)
 
+    def test_commands_and_pastes_rank_with_typed_messages(self):
+        filler = [assistant(f"step {i} " + "x" * 200) for i in range(100)]
+        digest = self.condense([user("<command-name>/fix</command-name><command-args>use pnpm " + "y" * 300 + "</command-args>"),
+                                user("<pasted_content id=1>log</pasted_content> why does this fail? " + "y" * 300), *filler])
+        self.assertIn("use pnpm", digest)
+        self.assertIn("why does this fail?", digest)
+
+    def test_compaction_summary_is_not_the_user(self):
+        self.assertEqual(self.condense([{**user("This session is being continued"), "isCompactSummary": True}]), "")
+
     def test_task_notifications_are_not_the_user(self):
         self.assertEqual(self.condense([user("<task-notification>done</task-notification>")]), "")
 
