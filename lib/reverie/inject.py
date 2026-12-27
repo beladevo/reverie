@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from itertools import zip_longest
+
 from .runtime import Attachment
 from .validate import MAX_DESCRIPTION, parse_frontmatter
 
@@ -45,34 +47,44 @@ def _describe(attachment: Attachment, rel_path: str) -> tuple[str, str]:
     return text, (description or "(no description)")[:MAX_DESCRIPTION]
 
 
+def _newest_first(attachment: Attachment) -> list[str]:
+    return sorted(attachment.files(), key=lambda rel: (attachment.tree / rel).stat().st_mtime, reverse=True)
+
+
 def build_context(attachments: list[Attachment], config: dict, extra_contract: str = "") -> str:
     budget_chars = config["inject"]["max_tokens"] * 4
     full_policy_bytes = config["inject"]["full_policy_bytes"]
-    sections = [CONTRACT + extra_contract]
-    used = len(sections[0])
-    ordered = sorted(attachments, key=lambda a: 0 if a.kind == "policy" else 1)
-    truncated = 0
+    contract = CONTRACT + extra_contract
+    sections: dict[str, list[str]] = {}
+    policy_lines, index_lines = [], []
 
-    for attachment in ordered:
-        files = attachment.files()
+    for attachment in sorted(attachments, key=lambda a: 0 if a.kind == "policy" else 1):
+        files = _newest_first(attachment)
         header = f"\n## {attachment.name} — {attachment.mode} ({attachment.kind})\nDirectory: `{attachment.tree}`\n"
-        if not files:
-            header += "(empty)\n"
-        lines = [header]
-        used += len(header)
+        sections[attachment.name] = [header if files else header + "(empty)\n"]
+        lines = []
         for rel_path in files:
             text, description = _describe(attachment, rel_path)
             if attachment.kind == "policy" and len(text.encode()) <= full_policy_bytes:
-                line = f"\n### {rel_path}\n{text.strip()}\n"
+                lines.append((attachment.name, f"\n### {rel_path}\n{text.strip()}\n"))
             else:
-                line = f"- `{rel_path}` — {description}\n"
-            if used + len(line) > budget_chars:
-                truncated += 1
-                continue
-            lines.append(line)
-            used += len(line)
-        sections.append("".join(lines))
+                lines.append((attachment.name, f"- `{rel_path}` — {description}\n"))
+        if attachment.kind == "policy":
+            policy_lines += lines
+        else:
+            index_lines.append(lines)
 
+    used = len(contract) + sum(len(header) for header, in sections.values())
+    truncated = 0
+    taking_turns = [entry for turn in zip_longest(*index_lines) for entry in turn if entry]
+    for name, line in policy_lines + taking_turns:
+        if used + len(line) > budget_chars:
+            truncated += 1
+            continue
+        sections[name].append(line)
+        used += len(line)
+
+    out = contract + "".join("".join(lines) for lines in sections.values())
     if truncated:
-        sections.append(f"\n({truncated} more memory files not listed — use Glob/Grep on the directories above.)\n")
-    return "".join(sections)
+        out += f"\n({truncated} more memory files not listed — use Glob/Grep on the directories above.)\n"
+    return out
