@@ -308,11 +308,14 @@ def _diff_ops(dream_dir: Path, attachments: list[Attachment], base: dict, sessio
               config: dict) -> tuple[list[dict], str]:
     """Diffs against the stores as the dreamer saw them, so a session writing mid-dream isn't read as a delete."""
     index, summary = _rationale_index(dream_dir)
-    ops = []
+    ops, written = [], set()
     for att in attachments:
         base_state = att.store.state(at_seq=base[att.name]["seq"])
         proposal_root = dream_dir / "proposal" / att.name
         proposed = {p.relative_to(proposal_root).as_posix(): p for p in proposal_root.rglob("*") if p.is_file()} if proposal_root.exists() else {}
+        for rel in [r for r in proposed if index.get((att.name, r), {}).get("action") == "delete"]:
+            del proposed[rel]
+        written |= {(att.name, rel) for rel in proposed}
         for rel in sorted(set(base_state) | set(proposed)):
             new_hash = hash_file(proposed[rel]) if rel in proposed else None
             if new_hash == base_state.get(rel):
@@ -327,36 +330,39 @@ def _diff_ops(dream_dir: Path, attachments: list[Attachment], base: dict, sessio
             op["evidence"] = sorted((change or {}).get("evidence") or [])
             op["rationale"] = (change or {}).get("rationale", "")
             ops.append(op)
-    _hold_promoted_notes(ops, {a.name: a for a in attachments})
+    never_written = any(change.get("action") in ("create", "update") and key not in written for key, change in index.items())
+    _hold_deletes(ops, {a.name: a for a in attachments}, never_written)
     return ops, summary
 
 
-def _memory_name(store: Store, digest: Optional[str], rel: str) -> str:
-    if digest:
-        meta, _ = parse_frontmatter(store.get_blob(digest).decode(errors="replace"))
-        if isinstance(meta.get("name"), str):
-            return meta["name"]
-    return Path(rel).stem
-
-
-def _hold_promoted_notes(ops: list[dict], attachments: dict[str, Attachment]) -> None:
-    """A promotion deletes a note and creates a policy file; the delete must not outrun the policy review."""
-    policy_puts = [op for op in ops if op["op"] == "put" and attachments[op["store"]].kind == "policy"]
-    any_pending = any(op["status"] == "pending" for op in policy_puts)
-    rejected = {key for op in policy_puts if op["status"] == "rejected"
-                for key in (Path(op["path"]).stem, _memory_name(attachments[op["store"]].store, op["hash"], op["path"]))}
+def _hold_deletes(ops: list[dict], attachments: dict[str, Attachment], never_written: bool = False) -> None:
+    """A merge or promotion deletes the originals: they must not go before the content that replaces them is in."""
+    puts = [op for op in ops if op["op"] == "put"]
+    incomplete = never_written or any(op["status"] == "rejected" for op in puts)
+    policy_pending = any(op["status"] == "pending" and attachments[op["store"]].kind == "policy" for op in puts)
     for op in ops:
-        if op["op"] != "delete" or op["status"] != "accepted" or attachments[op["store"]].kind == "policy":
+        if op["op"] != "delete" or op["status"] != "accepted":
             continue
-        keys = {Path(op["path"]).stem, _memory_name(attachments[op["store"]].store, op["base"], op["path"])}
-        if keys & rejected:
-            op["status"], op["problems"] = "rejected", ["its promotion to policy was rejected"]
-        elif any_pending:
+        if incomplete:
+            op["status"], op["problems"] = "rejected", ["kept because another change in this dream was rejected or never written"]
+        elif policy_pending:
             op["status"], op["problems"] = "pending", ["held until this dream's policy changes are reviewed"]
 
 
 def _store_of(op: dict) -> Store:
     return Store(stores_dir() / op["store_id"])
+
+
+def _apply_ops(ops: list[dict], dream_id: str) -> None:
+    """Deletes go last, and not at all if a file that may replace them went stale."""
+    for op in [op for op in ops if op["op"] == "put"]:
+        _apply_op(op, dream_id)
+    any_stale = any(op["status"] == "stale" for op in ops)
+    for op in [op for op in ops if op["op"] == "delete"]:
+        if any_stale:
+            op["status"], op["problems"] = "rejected", ["kept because another change in this dream went stale"]
+        else:
+            _apply_op(op, dream_id)
 
 
 def _apply_op(op: dict, dream_id: str) -> None:
@@ -508,9 +514,7 @@ def run(cwd: Path, mode: Optional[str] = None, trigger: str = "manual") -> dict:
             return _fail(dream_dir, record, error, "" if final_message and final_message in error else final_message)
 
         ops, summary = _diff_ops(dream_dir, attachments, record["base"], set(record["sessions"]), config)
-        for op in ops:
-            if op["status"] == "accepted":
-                _apply_op(op, dream_id)
+        _apply_ops([op for op in ops if op["status"] == "accepted"], dream_id)
         record.update(ops=ops, summary=summary or str(outcome.get("result") or ""), finished_at=now_iso())
         _finish(dream_dir, record)
         _record_outcome(record, sessions + trivial, failed=False)
@@ -545,12 +549,11 @@ def decide(dream_id: str, op_ids: Optional[list[int]], accept: bool) -> dict:
     with open(dreams_dir() / dream_id / "decide.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         dream_dir, record = load(dream_id)
-        for op in record["ops"]:
-            if op["status"] != "pending" or (op_ids and op["id"] not in op_ids):
-                continue
-            if accept:
-                _apply_op(op, dream_id)
-            else:
+        chosen = [op for op in record["ops"] if op["status"] == "pending" and (not op_ids or op["id"] in op_ids)]
+        if accept:
+            _apply_ops(chosen, dream_id)
+        else:
+            for op in chosen:
                 op["status"] = "rejected"
                 op["problems"] = op.get("problems", []) + ["rejected by reviewer"]
         _finish(dream_dir, record)

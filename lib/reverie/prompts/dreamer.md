@@ -24,6 +24,9 @@ The real stores are not reachable from here. Nothing you do is applied until it 
 3. Edit `proposal/` to be the memory you would want to start the next session with.
 4. Write `changes.json` describing every file you created, changed or deleted.
 
+You have no tool that removes files. To delete one, leave it as it is and list it in `changes.json` with
+`"action": "delete"`; it is removed when the dream is applied. Do not turn it into a stub or a pointer.
+
 ## Rules
 
 - **Evidence or nothing.** Every new or changed fact must be grounded in the digests or existing memory. Never invent.
