@@ -29,6 +29,7 @@ WRITE_TOOLS = {"Edit", "Write", "MultiEdit"}
 MIN_EVIDENCE_PREFIX = 8
 BACKLOG_GAP = timedelta(hours=1)
 FAILURE_RETRIES = 3
+REJECTED_BY_REVIEWER = "rejected by reviewer"
 
 
 def dreams_dir() -> Path:
@@ -164,12 +165,25 @@ def _new_dream_id() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(2)
 
 
-def _write_task(dream_dir: Path, attachments: list[Attachment], sessions: list[dict], config: dict) -> None:
+def _already_proposed(project: Project) -> list[str]:
+    latest = {(op["store"], op["path"]): op for r in reversed(list_dreams(project)) for op in r.get("ops", [])}
+    lines = []
+    for (store, path), op in sorted(latest.items()):
+        if op["status"] == "pending":
+            lines.append(f"- {op['op']} `{store}/{path}` — awaiting the user's review")
+        elif REJECTED_BY_REVIEWER in op.get("problems", []):
+            lines.append(f"- {op['op']} `{store}/{path}` — rejected by the user")
+    return lines
+
+
+def _write_task(dream_dir: Path, attachments: list[Attachment], sessions: list[dict], config: dict, proposed: list[str]) -> None:
     lines = ["# Dream task", "", "## Stores (edit under proposal/<store>/)", ""]
     for att in attachments:
         lines.append(f"- `{att.name}` — kind: {att.kind}, agent access: {att.mode}, files: {len(att.files())}")
     lines += ["", "## Sessions to review (digest/<id>.md)", ""]
     lines += [f"- `{s['session_id']}` — ended {s.get('ended_at')}, cwd {s.get('cwd')}" for s in sessions]
+    if proposed:
+        lines += ["", "## Already proposed (do not propose these again, under this or another name)", "", *proposed]
     lines += ["", "## Rules for this run", "",
               f"- A file created in or promoted to a policy store needs evidence from at least "
               f"{config['dream']['promote_min_sessions']} distinct sessions.",
@@ -496,7 +510,7 @@ def run(cwd: Path, mode: Optional[str] = None, trigger: str = "manual") -> dict:
                 if s.get("reviewed_until"):
                     digest = "(resumed session: only activity since the last dream is shown)\n\n" + digest
                 (workspace / "digest" / f"{s['session_id']}.md").write_text(digest)
-            _write_task(workspace, attachments, sessions, config)
+            _write_task(workspace, attachments, sessions, config, _already_proposed(project))
 
             result = _run_dreamer(workspace, config)
             for name in ("TASK.md", "digest", "proposal", "changes.json"):
@@ -555,7 +569,7 @@ def decide(dream_id: str, op_ids: Optional[list[int]], accept: bool) -> dict:
         else:
             for op in chosen:
                 op["status"] = "rejected"
-                op["problems"] = op.get("problems", []) + ["rejected by reviewer"]
+                op["problems"] = op.get("problems", []) + [REJECTED_BY_REVIEWER]
         _finish(dream_dir, record)
         return record
 
