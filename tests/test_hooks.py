@@ -33,6 +33,16 @@ class HooksTest(ReverieTestCase):
         self.assertIn("project.notes — read_write", context)
         self.assertIn("project.policy — read_only", context)
 
+    def test_large_store_does_not_hide_the_other_stores(self):
+        for i in range(60):
+            self.cli("put", "user.preferences", f"pref-{i:02}.md", stdin=memory(f"pref-{i:02}-" + "x" * 150))
+        self.cli("put", "project.notes", "a-old.md", stdin=memory("a-old"))
+        context = self.hook("session-start", source="startup")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("`a-old.md`", context)
+        self.assertIn("`pref-59.md`", context, "the newest memories are listed first")
+        self.assertNotIn("`pref-00.md`", context)
+        self.assertLess(len(context), 2000 * 4 + 200)
+
     def test_valid_write_is_versioned_with_session(self):
         notes = self.store_dir("notes")
         denied = self.write(notes / "testing/mocks.md", memory("mocks"))
