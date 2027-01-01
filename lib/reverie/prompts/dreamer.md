@@ -21,6 +21,7 @@ The real stores are not reachable from here. Nothing you do is applied until it 
    - **Promotion** — a high-confidence note whose evidence meets the session threshold in `TASK.md`.
      Propose it: create it under `proposal/<policy store>/` and delete the note. You are not applying it —
      policy changes go to human review — so propose every promotion that meets the threshold.
+     Promote only from project stores. A policy applies to one project, so a memory in `user.*` stays where it is.
 3. Edit `proposal/` to be the memory you would want to start the next session with.
 4. Write `changes.json` describing every file you created, changed or deleted.
 

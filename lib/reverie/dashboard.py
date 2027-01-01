@@ -20,7 +20,7 @@ from .validate import parse_frontmatter
 Line = tuple
 ERROR_HEADER = re.compile(r"^(\d{4}-\d\d-\d\dT\S+Z) hook (\S+)$")
 STATUS_STYLE = {"applied": "ok", "accepted": "ok", "no_changes": "dim", "proposed": "warn", "pending": "warn",
-                "partially_applied": "warn", "rejected": "bad", "failed": "bad", "stale": "bad", "running": "accent"}
+                "partially_applied": "warn", "rejected": "bad", "failed": "bad", "stale": "bad", "superseded": "dim", "running": "accent"}
 TALLY = (("applied", "+"), ("pending", "?"), ("rejected", "x"), ("stale", "!"))
 
 

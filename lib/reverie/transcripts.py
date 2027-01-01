@@ -4,7 +4,7 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 NOISE = re.compile(r"<(system-reminder|local-command-stdout|local-command-caveat|task-notification)>.*?</\1>", re.S)
 TYPED = re.compile(r"USER: (?!<(?!command-|pasted_content))")
@@ -106,11 +106,7 @@ def _fit(lines: list[str], max_chars: int) -> str:
     return "\n".join(out)
 
 
-def condense(transcript: Path, max_chars: int, since: Optional[float] = None) -> str:
-    """Reduce a session transcript to what a reviewer needs: what was asked, said, tried, and what failed."""
-    lines: list[str] = []
-    if not transcript.is_file():
-        return ""
+def _entries(transcript: Path, since: Optional[float]) -> Iterator[dict]:
     try:
         with open(transcript, errors="replace") as f:
             for raw in f:
@@ -119,10 +115,37 @@ def condense(transcript: Path, max_chars: int, since: Optional[float] = None) ->
                 except json.JSONDecodeError:
                     continue
                 if isinstance(entry, dict) and not _before(entry, since):
-                    lines.extend(_render_entry(entry))
-    except FileNotFoundError:
-        return ""
+                    yield entry
+    except (FileNotFoundError, IsADirectoryError):
+        return
+
+
+def condense(transcript: Path, max_chars: int, since: Optional[float] = None) -> str:
+    """Reduce a session transcript to what a reviewer needs: what was asked, said, tried, and what failed."""
+    lines = [line for entry in _entries(transcript, since) for line in _render_entry(entry)]
     text = "\n".join(lines)
     if len(text) <= max_chars:
         return text
     return _fit(lines, max_chars)
+
+
+def memories_read(transcript: Path, files: dict[str, list[str]], since: Optional[float] = None) -> set[str]:
+    """`<store id>/<path>` of each memory the session opened with Read or a shell command, minus those it wrote:
+    a file must be read before it is edited, so that read says nothing about the memory being useful."""
+    opened, written = set(), set()
+    for entry in _entries(transcript, since):
+        content = (entry.get("message") or {}).get("content")
+        if entry.get("type") != "assistant" or not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict) or block.get("type") != "tool_use":
+                continue
+            tool_input = block.get("input") or {}
+            text = str(tool_input.get("command" if block.get("name") == "Bash" else "file_path") or "")
+            named = {f"{store_id}/{rel}" for store_id, paths in files.items() if f"stores/{store_id}/tree" in text
+                     for rel in paths if re.search(rf"(?<![\w-]){re.escape(rel)}(?!\w)", text)}
+            if block.get("name") in ("Read", "Bash"):
+                opened |= named
+            elif block.get("name") in ("Write", "Edit", "MultiEdit"):
+                written |= named
+    return opened - written
