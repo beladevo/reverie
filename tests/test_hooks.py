@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import unittest
 from pathlib import Path
@@ -34,14 +35,59 @@ class HooksTest(ReverieTestCase):
         self.assertIn("project.policy — read_only", context)
 
     def test_large_store_does_not_hide_the_other_stores(self):
-        for i in range(60):
-            self.cli("put", "user.preferences", f"pref-{i:02}.md", stdin=memory(f"pref-{i:02}-" + "x" * 150))
-        self.cli("put", "project.notes", "a-old.md", stdin=memory("a-old"))
-        context = self.hook("session-start", source="startup")["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("`a-old.md`", context)
-        self.assertIn("`pref-59.md`", context, "the newest memories are listed first")
-        self.assertNotIn("`pref-00.md`", context)
-        self.assertLess(len(context), 2000 * 4 + 200)
+        self.fill("user.preferences", 60)
+        self.fill("project.notes", 1, prefix="old")
+        context = self.context()
+        self.assertIn("`old-000.md`", context)
+        self.assertIn("`pref-059.md`", context, "the newest memories are described first")
+        self.assertNotIn("`pref-000.md`", context)
+        self.assertIn("pref-000.md", context, "the rest are still listed by name")
+        self.assertNotIn("not listed", context)
+
+    def context(self) -> str:
+        return self.hook("session-start", source="startup")["hookSpecificOutput"]["additionalContext"]
+
+    def fill(self, store: str, count: int, prefix: str = "pref", body: str = "Some durable fact.") -> Path:
+        self.cli("status")
+        suffix = store.split(".")[1]
+        tree = next((self.data / "stores").glob(f"*.{suffix}")) / "tree"
+        for i in range(count):
+            path = tree / f"{prefix}-{i:03}.md"
+            path.write_text(memory(f"{prefix}-{i:03}-" + "x" * 150, body))
+            os.utime(path, (1_700_000_000 + i, 1_700_000_000 + i))
+        return tree
+
+    def test_context_stays_under_claude_codes_output_cap(self):
+        (self.data).mkdir(exist_ok=True)
+        (self.data / "config.json").write_text(json.dumps({"inject": {"max_tokens": 50000}}))
+        self.fill("user.preferences", 290, prefix="a-rather-long-descriptive-memory-name")
+        self.fill("project.notes", 290, prefix="another-long-descriptive-memory-name")
+        context = self.context()
+        self.assertLessEqual(len(context), 10_000)
+        self.assertIn("more memory files not listed", context)
+
+    def test_policies_leave_room_for_the_notes_index(self):
+        self.fill("project.policy", 12, prefix="rule", body="y" * 1000)
+        self.fill("project.notes", 60)
+        context = self.context()
+        self.assertIn("### rule-011.md", context)
+        self.assertIn("`rule-000.md`", context, "policies past their share are described instead")
+        self.assertIn("pref-000.md", context)
+
+    def test_most_read_memories_keep_their_description(self):
+        self.assertIn("`pref-000.md`", self.context_with_reads(60, read=1))
+
+    def test_descriptions_never_push_names_out(self):
+        context = self.context_with_reads(540, read=10)
+        self.assertNotIn("not listed", context)
+        self.assertIn("pref-539.md", context)
+
+    def context_with_reads(self, count: int, read: int) -> str:
+        store = self.fill("user.preferences", count).parent.name
+        (self.data / "dreams").mkdir(exist_ok=True)
+        reads = {f"{store}/pref-{i:03}.md": 3 for i in range(read)}
+        (self.data / "dreams" / "state.json").write_text(json.dumps({"projects": {}, "reads": reads}))
+        return self.context()
 
     def test_valid_write_is_versioned_with_session(self):
         notes = self.store_dir("notes")

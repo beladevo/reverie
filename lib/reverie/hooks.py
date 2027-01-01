@@ -61,7 +61,7 @@ def session_start(payload: dict) -> None:
     if statusline.take_hint():
         extra += ("\n_Reverie can show dreaming, memories saved this session and pending reviews in the status line — "
                   "mention `/reverie:statusline` to the user once._\n")
-    context = build_context(attachments, config, extra)
+    context = build_context(attachments, config, extra, dream.read_counts())
     if payload.get("source", "startup") == "startup":
         dream.maybe_schedule(project, config, payload.get("cwd") or os.getcwd())
     _emit("SessionStart", additionalContext=context)

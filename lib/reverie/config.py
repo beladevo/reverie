@@ -17,7 +17,7 @@ DEFAULTS: dict = {
         {"store": "project.notes", "mode": "read_write"},
     ],
     "redirect_builtin_memory": True,
-    "inject": {"max_tokens": 2000, "full_policy_bytes": 1500},
+    "inject": {"max_tokens": 2400, "full_policy_bytes": 1500},
     "limits": {"file_bytes": 4096, "files_per_store": 300, "max_depth": 3, "notes_ttl_days": 90},
     "dream": {
         "mode": "auto",

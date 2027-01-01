@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from itertools import zip_longest
+from typing import Optional
 
 from .runtime import Attachment
 from .validate import MAX_DESCRIPTION, parse_frontmatter
+
+# Claude Code swaps longer hook output for a 2,000-character preview.
+HOOK_OUTPUT_LIMIT = 10_000
+TRUNCATION_NOTE_CHARS = 200
+MOST_READ = 10
+NAMES_PREFIX = "Also here, by name: "
 
 CONTRACT = """# Reverie memory
 
 You have persistent memory: Markdown files that survive across sessions. Use them.
 
-**Read** a file below with the Read tool when its description is relevant to the task. Do this before
+**Read** a file below with the Read tool when its name or description is relevant to the task. Do this before
 re-deriving something, and before asking the user something memory may already answer.
 
 **Write** (Write/Edit tools, read_write stores only) when:
@@ -40,51 +48,80 @@ These stores replace Claude Code's built-in auto memory for this session: save n
 """
 
 
-def _describe(attachment: Attachment, rel_path: str) -> tuple[str, str]:
+@dataclass
+class Entry:
+    attachment: Attachment
+    rel_path: str
+    text: str
+    described: str
+
+    @property
+    def name_only(self) -> str:
+        return f"{self.rel_path}, "
+
+
+def _entry(attachment: Attachment, rel_path: str) -> Entry:
     text = (attachment.tree / rel_path).read_text(errors="replace")
     meta, _ = parse_frontmatter(text)
     description = meta.get("description") if isinstance(meta.get("description"), str) else ""
-    return text, (description or "(no description)")[:MAX_DESCRIPTION]
+    return Entry(attachment, rel_path, text, f"- `{rel_path}` — {(description or '(no description)')[:MAX_DESCRIPTION]}\n")
 
 
 def _newest_first(attachment: Attachment) -> list[str]:
     return sorted(attachment.files(), key=lambda rel: (attachment.tree / rel).stat().st_mtime, reverse=True)
 
 
-def build_context(attachments: list[Attachment], config: dict, extra_contract: str = "") -> str:
-    budget_chars = config["inject"]["max_tokens"] * 4
+def _most_read(entries: list[Entry], reads: dict) -> list[Entry]:
+    def count(entry: Entry) -> int:
+        return reads.get(f"{entry.attachment.store.root.name}/{entry.rel_path}", 0) if entry.attachment.store else 0
+
+    return sorted((e for e in entries if count(e)), key=count, reverse=True)[:MOST_READ]
+
+
+def build_context(attachments: list[Attachment], config: dict, extra_contract: str = "", reads: Optional[dict] = None) -> str:
+    """Small policies in full, then every other file at least by name: a file that isn't listed is rarely found.
+    Descriptions go to the most-read files first, then to the newest while there is room."""
+    budget = min(config["inject"]["max_tokens"] * 4, HOOK_OUTPUT_LIMIT - TRUNCATION_NOTE_CHARS)
     full_policy_bytes = config["inject"]["full_policy_bytes"]
     contract = CONTRACT + extra_contract
-    sections: dict[str, list[str]] = {}
-    policy_lines, index_lines = [], []
+    attachments = sorted(attachments, key=lambda a: 0 if a.kind == "policy" else 1)
+    by_store = [[_entry(a, rel) for rel in _newest_first(a)] for a in attachments]
+    headers = [f"\n## {a.name} — {a.mode} ({a.kind})\nDirectory: `{a.tree}`\n" + ("" if entries else "(empty)\n")
+               for a, entries in zip(attachments, by_store)]
+    policies = [e for entries in by_store for e in entries if e.attachment.kind == "policy"]
+    notes = [e for turn in zip_longest(*by_store) for e in turn if e and e.attachment.kind != "policy"]
 
-    for attachment in sorted(attachments, key=lambda a: 0 if a.kind == "policy" else 1):
-        files = _newest_first(attachment)
-        header = f"\n## {attachment.name} — {attachment.mode} ({attachment.kind})\nDirectory: `{attachment.tree}`\n"
-        sections[attachment.name] = [header if files else header + "(empty)\n"]
-        lines = []
-        for rel_path in files:
-            text, description = _describe(attachment, rel_path)
-            if attachment.kind == "policy" and len(text.encode()) <= full_policy_bytes:
-                lines.append((attachment.name, f"\n### {rel_path}\n{text.strip()}\n"))
-            else:
-                lines.append((attachment.name, f"- `{rel_path}` — {description}\n"))
-        if attachment.kind == "policy":
-            policy_lines += lines
-        else:
-            index_lines.append(lines)
+    used = len(contract) + sum(map(len, headers)) + len(attachments) * len(NAMES_PREFIX)
+    shown: dict[int, str] = {}
 
-    used = len(contract) + sum(len(header) for header, in sections.values())
-    truncated = 0
-    taking_turns = [entry for turn in zip_longest(*index_lines) for entry in turn if entry]
-    for name, line in policy_lines + taking_turns:
-        if used + len(line) > budget_chars:
-            truncated += 1
-            continue
-        sections[name].append(line)
-        used += len(line)
+    def show(entry: Entry, line: str, limit: int = budget) -> None:
+        nonlocal used
+        cost = len(line) - len(shown.get(id(entry), ""))
+        if used + cost <= limit:
+            shown[id(entry)] = line
+            used += cost
 
-    out = contract + "".join("".join(lines) for lines in sections.values())
-    if truncated:
-        out += f"\n({truncated} more memory files not listed — use Glob/Grep on the directories above.)\n"
+    for entry in policies:
+        if len(entry.text.encode()) <= full_policy_bytes:
+            show(entry, f"\n### {entry.rel_path}\n{entry.text.strip()}\n", limit=budget // 2)
+        if id(entry) not in shown:
+            show(entry, entry.described)
+    most_useful_first = _most_read(notes, reads or {}) + notes
+    for entry in most_useful_first:
+        if id(entry) not in shown:
+            show(entry, entry.name_only)
+    for entry in most_useful_first:
+        if shown.get(id(entry)) == entry.name_only:
+            show(entry, entry.described)
+
+    out = contract
+    for header, entries in zip(headers, by_store):
+        lines = [(e, shown[id(e)]) for e in entries if id(e) in shown]
+        out += header + "".join(line for e, line in lines if line != e.name_only)
+        names = "".join(line for e, line in lines if line == e.name_only)
+        if names:
+            out += NAMES_PREFIX + names.rstrip(", ") + "\n"
+    hidden = len(policies) + len(notes) - len(shown)
+    if hidden:
+        out += f"\n({hidden} more memory files not listed — use Glob/Grep on the directories above.)\n"
     return out

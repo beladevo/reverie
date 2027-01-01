@@ -318,6 +318,122 @@ subprocess.run([sys.executable, {str(ROOT / "bin" / "reverie")!r}, "--cwd", {str
         self.assertEqual(record["status"], "no_changes")
         self.assertIn("written mid-dream", self.cli("show", "project.notes", "fresh.md").stdout)
 
+    def scripted_dreamer(self, name: str, body: str) -> None:
+        script = ROOT / "tests" / f"fake_claude_{name}.py"
+        script.write_text(f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+sessions = sorted(p.stem for p in Path("digest").glob("*.md"))
+repairing = "rejected by a validator" in sys.argv[2]
+def memory(name, text, description="about it"):
+    return f"---\\nname: {{name}}\\ndescription: {{description}}\\ntype: fact\\n---\\n\\n{{text}}\\n"
+def put(store, path, text):
+    target = Path("proposal") / store / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+def finish(*changes):
+    Path("changes.json").write_text(json.dumps({{"changes": [
+        {{"store": s, "path": p, "action": a, "rationale": "why", "evidence": sessions}} for s, p, a in changes]}}))
+{body}
+""")
+        script.chmod(0o755)
+        self.addCleanup(script.unlink)
+        self.env["REVERIE_CLAUDE_BIN"] = str(script)
+
+    PROMOTE_PREFERENCE = """
+put("project.policy", "pnpm.md", memory("pnpm", "Use pnpm."))
+finish(("project.policy", "pnpm.md", "create"), ("user.preferences", "pnpm.md", "delete"))
+"""
+
+    def test_promotion_never_removes_a_memory_shared_by_every_project(self):
+        self.cli("put", "user.preferences", "pnpm.md", stdin=memory("pnpm", "Use pnpm."))
+        self.scripted_dreamer("promote_shared", self.PROMOTE_PREFERENCE)
+        record = self.dream()
+        ops = self.ops(record)
+        self.assertEqual(ops[("project.policy", "pnpm.md")]["status"], "pending")
+        self.assertEqual(ops[("user.preferences", "pnpm.md")]["status"], "rejected")
+        self.cli("accept", record["id"])
+        self.assertIn("Use pnpm.", self.cli("show", "user.preferences", "pnpm.md").stdout)
+
+    def test_accepting_an_older_dream_also_keeps_the_shared_memory(self):
+        self.cli("put", "user.preferences", "pnpm.md", stdin=memory("pnpm", "Use pnpm."))
+        self.scripted_dreamer("promote_shared", self.PROMOTE_PREFERENCE)
+        record = self.dream()
+        path = self.data / "dreams" / record["id"] / "result.json"
+        for op in record["ops"]:
+            op["status"] = "pending"
+        path.write_text(json.dumps(record))
+        self.cli("accept", record["id"])
+        self.assertIn("Use pnpm.", self.cli("show", "user.preferences", "pnpm.md").stdout)
+        self.assertIn("Use pnpm.", self.cli("show", "project.policy", "pnpm.md").stdout)
+
+    def test_folder_outside_a_repo_gets_no_policy(self):
+        import shutil
+        shutil.rmtree(self.project / ".git")
+        self.hook("session-end", session="s-out", transcript_path=str(self.data.parent / "t.jsonl"))
+        self.scripted_dreamer("outside", """
+put("project.policy", "pnpm.md", memory("pnpm", "Use pnpm."))
+put("user.preferences", "tabs.md", memory("tabs", "Use tabs."))
+finish(("project.policy", "pnpm.md", "create"), ("user.preferences", "tabs.md", "create"))
+""")
+        record = self.dream()
+        self.assertEqual([(op["store"], op["status"]) for op in record["ops"]], [("user.preferences", "applied")])
+
+    def test_rejected_file_gets_one_repair(self):
+        self.scripted_dreamer("repair", """
+put("project.notes", "long.md", memory("long", "short now" if repairing else "x" * 5000))
+finish(("project.notes", "long.md", "create"))
+""")
+        record = self.dream()
+        self.assertEqual(self.ops(record)[("project.notes", "long.md")]["status"], "applied")
+        self.assertIn("short now", self.cli("show", "project.notes", "long.md").stdout)
+
+    def test_failed_repair_keeps_the_good_changes(self):
+        self.scripted_dreamer("bad_repair", """
+if repairing:
+    Path("changes.json").write_text("broken")
+    sys.exit(0)
+put("project.notes", "long.md", memory("long", "x" * 5000))
+put("project.notes", "good.md", memory("good", "fine"))
+finish(("project.notes", "long.md", "create"), ("project.notes", "good.md", "create"))
+""")
+        ops = self.ops(self.dream())
+        self.assertEqual(ops[("project.notes", "long.md")]["status"], "rejected")
+        self.assertEqual(ops[("project.notes", "good.md")]["status"], "applied")
+
+    def test_newer_proposal_supersedes_the_older_one_and_its_held_delete(self):
+        self.scripted_dreamer("again", """
+put("project.policy", "mocks.md", memory("mocks", f"rule from {len(list(Path('proposal/project.notes').rglob('*.md')))} notes"))
+finish(("project.policy", "mocks.md", "create"), ("project.notes", "testing/mocks-a.md", "delete"))
+""")
+        first = self.dream()
+        self.assertEqual({op["status"] for op in first["ops"]}, {"pending"})
+        self.cli("put", "project.notes", "extra.md", stdin=memory("extra"))
+        for sid in ("s-ddd", "s-eee", "s-fff"):
+            self.add_session(sid, self.data.parent / "t.jsonl")
+        time.sleep(1.1)  # dream ids sort by the second they started in
+        second = self.dream()
+        first = json.loads((self.data / "dreams" / first["id"] / "result.json").read_text())
+        self.assertEqual({op["status"] for op in first["ops"]}, {"superseded"})
+        self.assertEqual({op["status"] for op in second["ops"]}, {"pending"})
+        self.assertIn("pending review: 2", self.cli("status").stdout)
+
+    def test_dream_counts_which_memories_sessions_opened(self):
+        store = next((self.data / "stores").glob("p-*.notes"))
+        tool = lambda name, **i: {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": i}]}}
+        transcript = self.data.parent / "reads.jsonl"
+        transcript.write_text("\n".join(json.dumps(e) for e in [
+            {"type": "user", "message": {"content": "fix the mocks"}},
+            tool("Bash", command=f"cat {store}/tree/testing/mocks-a.md"),
+            tool("Read", file_path=f"{store}/tree/testing/mocks-a.md"),
+            tool("Read", file_path=f"{store}/tree/testing/mocks-b.md"),
+            tool("Edit", file_path=f"{store}/tree/testing/mocks-b.md")]))
+        self.add_session("s-reader", transcript)
+        self.scripted_dreamer("idle", "finish()")
+        self.dream()
+        state = json.loads((self.data / "dreams" / "state.json").read_text())
+        self.assertEqual(state["reads"], {f"{store.name}/testing/mocks-a.md": 1})
+
     def test_failed_dreamer_changes_nothing(self):
         self.env["REVERIE_CLAUDE_BIN"] = "false"
         out = self.cli("dream").stdout

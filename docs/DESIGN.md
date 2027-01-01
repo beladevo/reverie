@@ -160,11 +160,12 @@ disk, the loser's blob stays in history) and flags it in `reverie status`. Nothi
 
 ### 4.1 What gets injected (SessionStart `additionalContext`)
 
-Budgeted to ~2k tokens by default:
+Budgeted to ~2.4k tokens by default, under Claude Code's 10,000-character cap on hook output:
 
 1. A short usage contract (when to read, when to write, where — §4.3).
 2. **Policy stores:** full content of small files, `name — description` for the rest.
-3. **Notes stores:** index only (`path — description`), most-recently-useful first.
+3. **Notes stores:** index only. Every file is listed at least by name; the most-read, then the newest, also get
+   their description. Reads are counted from transcripts when a dream consumes them.
 4. Absolute paths of attached stores and their mode.
 
 Everything else is pulled on demand with `Read`. This mirrors how Claude Code's own
@@ -284,7 +285,7 @@ in place; applying produces new log entries, so "the store before this dream" is
     {"store": "project.policy",   "mode": "read_only"},
     {"store": "project.notes",    "mode": "read_write"}
   ],
-  "inject": {"max_tokens": 2000},
+  "inject": {"max_tokens": 2400},
   "limits": {"file_bytes": 4096, "files_per_store": 300, "notes_ttl_days": 90},
   "dream": {
     "mode": "review",
@@ -387,7 +388,7 @@ and threshold-scheduled dreaming with review/auto modes + export + rollback + te
 **Extension points:**
 - Read-only MCP server exposing search across stores (for very large memories).
 - Embedding-based dedupe in the dream validate stage.
-- Usage telemetry per file (read counts) to rank injection and drive pruning.
+- Use the per-file read counts to drive pruning.
 - Team sync: push/pull a `policy` store to a git remote.
 - Windows locking.
 - Multiple dreamer "passes" (dedupe → consolidate → promote) with separate prompts.

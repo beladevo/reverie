@@ -92,8 +92,9 @@ Session quiet ─► its transcript is picked up by the next dream (any worktree
 ```
 
 - **Loading:** at startup Claude receives the usage rules, an index of memory files (path and one-line
-  description, policy first) and the full text of short policy files. The whole block is capped at about
-  2,000 tokens; files past the cap are left out of the index. Claude opens individual files when relevant.
+  description, policy first) and the full text of short policy files. The block is capped at about 2,400 tokens.
+  When descriptions don't all fit, the most-read and newest files keep theirs and the rest are listed by name; files
+  are left out only when even the names don't fit. Claude opens individual files when relevant.
 - **Writing:** Claude uses its normal file tools. Reverie checks each write before it happens and saves
   a version after it happens. A rejected write comes back with the reason, so Claude can fix it.
 - **One memory system:** while Reverie is enabled, writes aimed at Claude Code's built-in auto-memory
@@ -146,6 +147,10 @@ Apply       note changes applied automatically; policy changes queued for your r
   merge cannot lose the originals.
 - When a note is promoted, deleting the note is a separate pending change. If you reject the promotion,
   reject that change too, or accept changes one by one with `--ops`.
+- A dream that proposes a project policy never deletes from `user.preferences`, because other projects still need
+  that memory. Folders outside a git repository get no policy at all.
+- A file that breaks a rule, such as the size limit, is sent back to the dreamer once to be fixed.
+- When a newer dream proposes the same file again, the older pending proposal is marked `superseded`.
 - The dreaming run can only read and write inside its own working folder. It cannot use the shell, the
   web, MCP servers or other plugins.
 - Your live memory is never edited in place. Changes are applied as new versions, so the state before
@@ -310,7 +315,7 @@ Settings are optional. Put them in:
 | `dream.quiet_minutes` | `30` | How long a session must be idle before it is reviewed |
 | `dream.promote_min_sessions` | `3` | Distinct sessions required to support a policy rule |
 | `dream.auto_promote` | `false` | Apply policy changes without review (not recommended) |
-| `inject.max_tokens` | `2000` | Maximum memory loaded at session start |
+| `inject.max_tokens` | `2400` | Maximum memory loaded at session start. Values above about 2,450 have no effect: Claude Code caps hook output at 10,000 characters |
 | `limits.file_bytes` | `4096` | Maximum size of one memory file |
 | `limits.files_per_store` | `300` | Maximum files per store |
 | `redirect_builtin_memory` | `true` | Block Claude Code's built-in memory writes and point Claude to Reverie |
